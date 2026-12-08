@@ -1,26 +1,25 @@
 """
 core/ollama_client.py — Thin wrapper around the Ollama HTTP API.
-
 Public API:
-    • ping()                          -> bool
-    • has_model(name)                 -> bool
-    • get_embedding(text, model)      -> list[float]
-    • get_embeddings(texts, model)    -> list[list[float]]
-    • chat(messages, model)           -> str               (non-streaming)
-    • chat_stream(messages, model)    -> Iterator[str]     (streaming)
+• ping()                          -> bool
+• has_model(name)                 -> bool
+• list_models()                   -> list[str]
+• get_embedding(text, model)      -> list[float]
+• get_embeddings(texts, model)    -> list[list[float]]
+• chat(messages, model)           -> str               (non-streaming)
+• chat_stream(messages, model)    -> Iterator[str]     (streaming)
 
 Why we explicitly set host= and NO_PROXY:
-    • The Ollama Python client reads OLLAMA_HOST from the environment.
-      On Windows, the Ollama installer often sets OLLAMA_HOST=0.0.0.0
-      (a *bind* address for the server), which then leaks into child
-      processes. If the client picks it up, it tries to connect to
-      http://0.0.0.0:11434 and fails.
-    • Fix: pass host= explicitly so the client never reads OLLAMA_HOST.
-    • Defense-in-depth: append localhost addresses to NO_PROXY so that
-      even behind a corporate HTTP proxy, requests to the local Ollama
-      server bypass it.
+• The Ollama Python client reads OLLAMA_HOST from the environment.
+  On Windows, the Ollama installer often sets OLLAMA_HOST=0.0.0.0
+  (a bind address for the server), which then leaks into child
+  processes. If the client picks it up, it tries to connect to
+  http://0.0.0.0:11434 and fails.
+• Fix: pass host= explicitly so the client never reads OLLAMA_HOST.
+• Defense-in-depth: append localhost addresses to NO_PROXY so that
+  even behind a corporate HTTP proxy, requests to the local Ollama
+  server bypass it.
 """
-
 from __future__ import annotations
 
 import os
@@ -41,9 +40,7 @@ os.environ["no_proxy"] = _no_proxy
 
 
 # ──────────────────────── Defaults ────────────────────────
-
 OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
-
 DEFAULT_LLM_MODEL: str = "llama3"
 DEFAULT_EMBED_MODEL: str = "nomic-embed-text"
 DEFAULT_TEMPERATURE: float = 0.1
@@ -61,7 +58,6 @@ _client: ollama.Client = ollama.Client(host=OLLAMA_BASE_URL)
 
 
 # ──────────────────────── Health checks ────────────────────────
-
 def ping() -> bool:
     """Return True if the Ollama server responds, False otherwise."""
     try:
@@ -86,8 +82,37 @@ def has_model(name: str) -> bool:
     return False
 
 
-# ──────────────────────── Embeddings ────────────────────────
+def list_models() -> list[str]:
+    """
+    Return a sorted list of model identifiers available in the local
+    Ollama library.
 
+    IMPORTANT: names are returned EXACTLY as Ollama reports them,
+    including tags (":latest", ":q4_K_M", ":8k", etc.). We must NOT
+    strip tags, because:
+      • HuggingFace-sourced models (e.g. "hf.co/.../Model-GGUF:q4_K_M")
+        require the FULL identifier for generation — stripping the tag
+        yields a "model not found (404)" error.
+      • Quantization tags point to a specific file on disk; without them
+        Ollama cannot resolve the model.
+    Returns an empty list if Ollama is unreachable — the caller should
+    fall back to DEFAULT_LLM_MODEL in that case.
+    """
+    try:
+        response: dict[str, Any] = _client.list()
+    except Exception:
+        return []
+
+    models = response.get("models") or response.get("model") or []
+    names = [
+        item.get("name") or item.get("model") or ""
+        for item in models
+        if item.get("name") or item.get("model")
+    ]
+    return sorted(names)
+
+
+# ──────────────────────── Embeddings ────────────────────────
 def get_embedding(text: str, model: str = DEFAULT_EMBED_MODEL) -> list[float]:
     """Get an embedding vector for a single text via /api/embeddings."""
     text = (text or "").strip()
@@ -119,7 +144,6 @@ def get_embeddings(
 
 
 # ──────────────────────── Chat ────────────────────────
-
 def chat(
     messages: list[dict[str, str]],
     model: str = DEFAULT_LLM_MODEL,
